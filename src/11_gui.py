@@ -521,7 +521,7 @@ def gui():
             self.linger, self.linger_dismissed = None, False
             for name, fn in (("install-menu", self.do_install), ("remove-menu", self.do_remove),
                              ("linger-on", lambda: self.do_linger(True)), ("linger-off", lambda: self.do_linger(False)),
-                             ("import-cron", self.import_cron)):
+                             ("import-cron", self.import_cron), ("about", self.about)):
                 a = Gio.SimpleAction.new(name, None); a.connect("activate", lambda *_a, fn=fn: fn()); self.add_action(a)
             self.update_menu()
             tv.add_top_bar(hb)
@@ -571,7 +571,14 @@ def gui():
             else: m.append("Add to app menu", "win.install-menu")
             if self.linger is True: m.append("Don't run tasks while logged out", "win.linger-off")
             elif self.linger is False: m.append("Run tasks while logged out", "win.linger-on")
+            about = Gio.Menu(); about.append("About Reveille", "win.about")
+            m.append_section(None, about)
             self.menu_btn.set_menu_model(m)
+
+        def about(self):
+            Adw.AboutDialog(application_icon="preferences-system-time", application_name="Reveille", version=VERSION,
+                            developer_name=DEVELOPER, developers=[DEVELOPER], website=REPO_URL, issue_url=REPO_URL + "/issues",
+                            license_type=Gtk.License.GPL_3_0).present(self)
 
         def explain_linger(self):
             d = Adw.AlertDialog(

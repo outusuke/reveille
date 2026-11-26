@@ -1,5 +1,7 @@
 #: layer 01: paths, vocabulary and the key sets the editor manages
 VERSION = "0.1.0"
+REPO_URL = "https://github.com/outusuke/reveille"
+DEVELOPER = "outusuke"
 
 HOME = os.path.expanduser("~")
 CONF = os.environ.get("XDG_CONFIG_HOME", f"{HOME}/.config")
