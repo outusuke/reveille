@@ -534,7 +534,7 @@ def parse_service(name):
     if not cmd or cmd[0] in "-@:+!|": return {"why": "ExecStart= starts with a special prefix (- @ + ! :)"}
     try: tokens = shlex.split(cmd)
     except ValueError: return {"why": "ExecStart= can't be split into words"}
-    deps = [x for v in un.get("Wants", []) + un.get("After", []) for x in v.split()]
+    deps = [v for v in un.get("Wants", []) + un.get("After", []) if set(v.split()) == {ONLINE}]   # only the form reveille wrote
     timeout = 0
     if "TimeoutStartSec" in sv:
         m = re.fullmatch(r"(\d+)min", sv["TimeoutStartSec"][-1])
@@ -544,21 +544,19 @@ def parse_service(name):
     for v in sv.get("Environment", []):
         try: env += [unesc(x) for x in shlex.split(v)]
         except ValueError: return {"why": "Environment= has an unclosed quote"}
-    retries, wait = 0, 5
+    retries, wait, retries_held = 0, 5, False        # held: Restart= lines the editor can't show stay as written
     mode = sv.get("Restart", ["no"])[-1]
-    if mode not in ("no", "on-failure"): return {"why": "Restart= is something other than on-failure"}
-    if mode == "on-failure":
+    if mode not in ("no", "on-failure"): retries_held = True
+    elif mode == "on-failure":
         burst = (un.get("StartLimitBurst") or [""])[-1]
-        if not re.fullmatch(r"\d+", burst) or not 2 <= int(burst) <= 11:
-            return {"why": "Restart=on-failure has no StartLimitBurst= between 2 and 11"}
-        retries = int(burst) - 1
-        m = re.fullmatch(r"([1-9]\d*)min", (sv.get("RestartSec") or [""])[-1])
-        if not m or int(m[1]) > 1440: return {"why": "RestartSec= isn't a whole number of minutes (1 to 1440)"}
-        wait = int(m[1])
-    cond, why = read_exec_line(sv, "ExecCondition")
-    if why: return {"why": why}
-    after, why = read_exec_line(sv, "ExecStopPost")
-    if why: return {"why": why}
+        sec = re.fullmatch(r"([1-9]\d*)min", (sv.get("RestartSec") or [""])[-1])
+        if not re.fullmatch(r"\d+", burst) or not 2 <= int(burst) <= 11 or not sec or int(sec[1]) > 1440:
+            retries_held = True
+        else: retries, wait = int(burst) - 1, int(sec[1])
+    cond, cond_held = read_exec_line(sv, "ExecCondition")
+    after, after_held = read_exec_line(sv, "ExecStopPost")
+    if cond_held: cond = "; ".join(xunesc(x) for x in sv["ExecCondition"])
+    if after_held: after = "; ".join(xunesc(x) for x in sv["ExecStopPost"])
     paths = un.get("ConditionPathExists", [])
     if len(paths) > 1: return {"why": "there are several ConditionPathExists= lines"}
     then = [x for v in un.get("OnSuccess", []) for x in v.split()]
@@ -566,11 +564,13 @@ def parse_service(name):
     fail = [x for v in un.get("OnFailure", []) for x in v.split()]
     if len(fail) > 1: return {"why": "OnFailure= lists more than one unit"}
     adv = {"cwd": unesc(sv.get("WorkingDirectory", [""])[-1]), "env": " ".join(shlex.quote(x) for x in env),
-           "timeout": timeout, "ac": "true" in un.get("ConditionACPower", []), "online": ONLINE in deps or WAIT_NET in sv.get("ExecStartPre", []),
+           "timeout": timeout, "ac": "true" in un.get("ConditionACPower", []), "online": bool(deps) or WAIT_NET in sv.get("ExecStartPre", []),
            "retries": retries, "retry_wait": wait,
            "low": sv.get("Nice") == ["19"] and sv.get("IOSchedulingClass") == ["idle"],
            "path": unesc(paths[0]) if paths else "", "condition": cond, "after": after, "then": then[0] if then else "",
            "fail": fail[0] if fail else ""}
+    adv.update({k: True for k, v in (("retries_held", retries_held), ("condition_held", cond_held),
+                                     ("after_held", after_held)) if v})
     s = {"adv": adv, "kind": "command", "command": cmd}
     if len(tokens) == 3 and os.path.basename(tokens[0]) == "gio" and tokens[1] == "launch":
         s.update(kind="app", app=os.path.basename(tokens[2]))
@@ -718,6 +718,18 @@ def exec_setting(old_service, adv, key, advkey):
     same = bool(cmd) and old == [cmd]
     return (f"{key}={exec_words(cmd)}" if cmd and not same else None), same or advkey not in adv
 
+def env_unchanged(old_service, adv):
+    """True when the Environment text in the editor says what the file already does, so those lines stay as
+    written (a %h in them is a specifier the editor would otherwise escape to %%h)."""
+    new = shlex.split(adv.get("env", ""))
+    old = []
+    for g in groups(old_service):
+        st = joined(g).strip()
+        if st.startswith("Environment="):
+            try: old += [unesc(x) for x in shlex.split(st.split("=", 1)[1].strip())]
+            except ValueError: return False
+    return bool(new) and new == old
+
 def unit_texts(t, old_service="", old_timer=""):
     """(service text or None, timer text). A task that triggers an existing service has no service of its own.
     The old file texts are merged, so lines the editor doesn't manage (ExecCondition=, comments, ...) survive.
@@ -734,14 +746,17 @@ def unit_texts(t, old_service="", old_timer=""):
         if adv.get("path"): unit.append(f"ConditionPathExists={esc(abs_path(adv['path'], 'The path condition'))}")
         if adv.get("then"): unit.append(f"OnSuccess={adv['then']}")
         if adv.get("fail"): unit.append(f"OnFailure={adv['fail']}")
-        retries = int(adv.get("retries") or 0)
+        held = bool(adv.get("retries_held"))
+        retries = 0 if held else int(adv.get("retries") or 0)
         wait = max(1, int(adv.get("retry_wait") or 5))
         if retries: unit += [f"StartLimitIntervalSec={retry_window(retries, wait, adv.get('timeout') or 0)}",
                              f"StartLimitBurst={retries + 1}"]
         low = bool(adv.get("low"))
         svc = [] if old_service else ["Type=oneshot"]
         if adv.get("cwd"): svc.append(f"WorkingDirectory={esc(abs_path(adv['cwd'], 'The working directory'))}")
-        for kv in shlex.split(adv.get("env", "")): svc.append(f"Environment={shlex.quote(esc(kv))}")   # no $ expansion here
+        keep_env = env_unchanged(old_service, adv)
+        if not keep_env:
+            for kv in shlex.split(adv.get("env", "")): svc.append(f"Environment={shlex.quote(esc(kv))}")   # no $ expansion here
         if adv.get("timeout"): svc.append(f"TimeoutStartSec={int(adv['timeout'])}min")
         if retries: svc += ["Restart=on-failure", f"RestartSec={wait}min"]
         if low: svc += ["Nice=19", "IOSchedulingClass=idle"]
@@ -753,6 +768,8 @@ def unit_texts(t, old_service="", old_timer=""):
         if not keep_exec: svc.append(f"ExecStart={build_exec(t)}")
         if after_line: svc.append(after_line)
         def keep_svc(k, v):                # a Nice= or IOSchedulingClass= that isn't the low-priority preset stays
+            if k in ("Restart", "RestartSec"): return held
+            if k == "Environment": return keep_env
             if k == "ExecCondition": return keep_cond
             if k == "ExecStopPost": return keep_after
             if k == "ExecStartPre": return v != WAIT_NET             # the user's own ExecStartPre= lines stay
@@ -760,6 +777,7 @@ def unit_texts(t, old_service="", old_timer=""):
         def keep_unit(k, v):               # keep dependencies and conditions that aren't ours
             if k == "ConditionACPower": return v != "true"
             if k in ("Wants", "After"): return set(v.split()) != {ONLINE}
+            if k in ("StartLimitIntervalSec", "StartLimitBurst"): return held
             return False
         service = merge_unit(old_service, {
             "Unit": (UNIT_KEYS | ({"Description"} if desc else set()), unit, keep_unit),
@@ -1470,6 +1488,12 @@ def gui():
                 self.retries.set_sensitive(False); self.retries.set_subtitle(f"Needs systemd 244 or newer (this is {sd})")
             if sd is not None and sd < 249:
                 self.then.set_sensitive(False); self.then.set_subtitle(f"Needs systemd 249 or newer (this is {sd})")
+            if adv.get("retries_held"):
+                for r in (self.retries, self.retry_wait): r.set_sensitive(False)
+                self.retries.set_subtitle("Set by hand in the service file and kept as it is")
+            for held, r in ((adv.get("condition_held"), self.cond), (adv.get("after_held"), self.after)):
+                if held:
+                    r.set_sensitive(False); r.set_tooltip_text("Set by hand in the service file and kept as it is")
             self.own_only = [self.cwd, self.env, self.timeout, self.ac, self.online, self.retries, self.retry_wait,
                              self.low, self.path, self.cond, self.after, self.then, self.notify_sw, self.fail]   # don't apply to an existing service
             for r in self.own_only + [self.delay, self.wake]: g.add(r)
@@ -1581,10 +1605,13 @@ def gui():
                          "online": self.online.get_active(), "delay": int(self.delay.get_value()),
                          "wake": self.wake.get_active(),
                          "retries": int(self.retries.get_value()), "retry_wait": int(self.retry_wait.get_value()),
+                         "retries_held": bool((self.m or {}).get("adv", {}).get("retries_held")),
                          "low": self.low.get_active(), "path": self.path.get_text().strip(),
                          "condition": self.cond.get_text().strip(), "after": self.after.get_text().strip(),
                          "then": self.then_opts[self.then.get_selected()],
                          "fail": NOTIFY_UNIT if self.notify_sw.get_active() else self.fail_opts[self.fail.get_selected()]}}
+            for key, flag in (("condition", "condition_held"), ("after", "after_held")):
+                if (self.m or {}).get("adv", {}).get(flag): del t["adv"][key]       # not ours to rewrite
             if k == 0:
                 if not self.app_ids: return self.win.toast("No applications found")
                 t["app"] = self.app_ids[self.app.get_selected()]

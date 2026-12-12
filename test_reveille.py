@@ -1183,14 +1183,17 @@ class Reliability(Base):
         out, _ = rv.unit_texts({**base, "adv": adv(condition="")}, svc, SIMPLE_TIMER)
         self.assertNotIn("ExecCondition", out)
 
-    def test_exec_condition_forms_the_editor_cannot_show_limit_the_task(self):
-        for extra, word in (("ExecCondition=/usr/bin/true\nExecCondition=/usr/bin/false\n", "several"),
-                            ("ExecCondition=-/usr/bin/true\n", "special prefix")):
+    def test_exec_condition_forms_the_editor_cannot_show_are_kept_as_written(self):
+        base = {"name": "x", "kind": "command", "command": "/usr/bin/true", "trigger": rv.DEFAULT_TR,
+                "service": "x.service", "unit": "x", "old_name": "x", "keep_exec": True}
+        for extra in ("ExecCondition=/usr/bin/true\nExecCondition=/usr/bin/false\n", "ExecCondition=-/usr/bin/true\n"):
             write("x.service", SIMPLE_SERVICE + extra); write("x.timer", SIMPLE_TIMER)
-            m = rv.load_task("x.timer"); self.assertFalse(m["full"]); self.assertIn(word, m["why"])
+            m = rv.load_task("x.timer"); self.assertTrue(m["full"]); self.assertTrue(m["adv"]["condition_held"])
+            held = {k: v for k, v in m["adv"].items() if k not in ("condition", "condition_held")}
+            self.assertEqual(rv.unit_texts({**base, "adv": held}, SIMPLE_SERVICE + extra, SIMPLE_TIMER)[0], SIMPLE_SERVICE + extra)
 
     def test_limited_task_keeps_its_exec_start_for_display(self):
-        write("x.service", SIMPLE_SERVICE + "ExecCondition=/usr/bin/true\nExecCondition=/usr/bin/false\n"); write("x.timer", SIMPLE_TIMER)
+        write("x.service", SIMPLE_SERVICE + "ExecStartPre=/usr/bin/true\nTimeoutStartSec=90s\n"); write("x.timer", SIMPLE_TIMER)
         m = rv.load_task("x.timer"); self.assertFalse(m["full"]); self.assertEqual(len(m["exec"]), 1)
 
     def test_exec_condition_in_a_drop_in_limits_the_task(self):
@@ -1231,14 +1234,28 @@ class Reliability(Base):
         self.assertEqual(out.count("ExecStopPost="), 1); self.assertNotIn("echo bye", out)
         self.assertNotIn("ExecStopPost", rv.unit_texts({**base, "adv": adv(after="")}, svc, SIMPLE_TIMER)[0])
 
-    def test_after_command_forms_the_editor_cannot_show_limit_the_task(self):
-        for extra, word in (("ExecStopPost=/usr/bin/true\nExecStopPost=/usr/bin/false\n", "several ExecStopPost"),
-                            ("ExecStopPost=-/usr/bin/true\n", "ExecStopPost= starts with")):
+    def test_after_command_forms_the_editor_cannot_show_are_kept_as_written(self):
+        for extra in ("ExecStopPost=/usr/bin/true\nExecStopPost=/usr/bin/false\n", "ExecStopPost=-/usr/bin/true\n"):
             write("x.service", SIMPLE_SERVICE + extra); write("x.timer", SIMPLE_TIMER)
-            m = rv.load_task("x.timer"); self.assertFalse(m["full"]); self.assertIn(word, m["why"])
+            m = rv.load_task("x.timer"); self.assertTrue(m["full"]); self.assertTrue(m["adv"]["after_held"])
         write("x.service", SIMPLE_SERVICE); os.makedirs(f"{rv.UNITS}/x.service.d", exist_ok=True)
         write("x.service.d/o.conf", "[Service]\nExecStopPost=/usr/bin/false\n")
         m = rv.load_task("x.timer"); self.assertFalse(m["full"]); self.assertIn("ExecStopPost=", m["why"])
+
+    def test_unchanged_environment_keeps_its_specifiers(self):
+        svc = SIMPLE_SERVICE + 'Environment="PATH=%h/bin:/usr/bin"\n'
+        write("x.service", svc); write("x.timer", SIMPLE_TIMER)
+        m = rv.load_task("x.timer")
+        base = {"name": "x", "kind": "command", "command": "/usr/bin/true", "trigger": rv.DEFAULT_TR,
+                "service": "x.service", "unit": "x", "old_name": "x", "keep_exec": True}
+        self.assertEqual(rv.unit_texts({**base, "adv": adv(env=m["adv"]["env"])}, svc, SIMPLE_TIMER)[0], svc)
+        out = rv.unit_texts({**base, "adv": adv(env="A=1")}, svc, SIMPLE_TIMER)[0]
+        self.assertIn("Environment=A=1", out); self.assertNotIn("PATH", out)
+
+    def test_only_a_lone_network_online_target_counts_as_wait_for_network(self):
+        for after, online in (("network-online.target", True), ("a.service network-online.target", False)):
+            write("x.service", f"[Unit]\nAfter={after}\n\n[Service]\nExecStart=/usr/bin/true\n"); write("x.timer", SIMPLE_TIMER)
+            self.assertEqual(rv.load_task("x.timer")["adv"]["online"], online)
 
     def test_then_run_round_trip_and_clearing(self):
         m, svc = self.roundtrip(then="upload.service")
@@ -1264,12 +1281,27 @@ class Representable(Base):
         text = (f"[Unit]\nDescription=x\n{extra_unit}\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n{extra_service}")
         write("x.service", text); return rv.parse_service("x.service").get("why", "")
 
+    def held(self, extra_unit, extra_service):
+        self.assertEqual(self.why(extra_unit, extra_service), "")
+        return rv.parse_service("x.service")["adv"].get("retries_held", False)
+
+    def test_retry_settings_the_editor_cannot_show_are_held_not_limiting(self):
+        self.assertTrue(self.held("", "Restart=always\n"))
+        self.assertTrue(self.held("", "Restart=on-failure\nRestartSec=5min\n"))
+        self.assertTrue(self.held("StartLimitBurst=99\n", "Restart=on-failure\nRestartSec=5min\n"))
+        self.assertTrue(self.held("StartLimitBurst=3\n", "Restart=on-failure\nRestartSec=30s\n"))
+        self.assertTrue(self.held("StartLimitBurst=3\n", "Restart=on-failure\n"))
+        self.assertFalse(self.held("StartLimitBurst=3\n", "Restart=on-failure\nRestartSec=5min\n"))
+
+    def test_held_retry_lines_survive_a_save(self):
+        svc = SIMPLE_SERVICE + "Restart=on-failure\nRestartSec=15m\n"
+        write("x.service", svc); write("x.timer", SIMPLE_TIMER)
+        m = rv.load_task("x.timer"); self.assertTrue(m["full"]); self.assertTrue(m["adv"]["retries_held"])
+        base = {"name": "x", "kind": "command", "command": "/usr/bin/true", "trigger": rv.DEFAULT_TR,
+                "service": "x.service", "unit": "x", "old_name": "x", "keep_exec": True}
+        self.assertEqual(rv.unit_texts({**base, "adv": adv(retries_held=True)}, svc, SIMPLE_TIMER)[0], svc)
+
     def test_what_the_editor_cannot_show_limits_the_task(self):
-        self.assertIn("Restart=", self.why(extra_service="Restart=always\n"))
-        self.assertIn("StartLimitBurst", self.why(extra_service="Restart=on-failure\nRestartSec=5min\n"))
-        self.assertIn("StartLimitBurst", self.why("StartLimitBurst=99\n", "Restart=on-failure\nRestartSec=5min\n"))
-        self.assertIn("RestartSec", self.why("StartLimitBurst=3\n", "Restart=on-failure\nRestartSec=30s\n"))
-        self.assertIn("RestartSec", self.why("StartLimitBurst=3\n", "Restart=on-failure\n"))
         self.assertIn("ConditionPathExists", self.why("ConditionPathExists=/a\nConditionPathExists=/b\n"))
         self.assertIn("OnSuccess", self.why("OnSuccess=a.service b.service\n"))
         self.assertIn("OnSuccess", self.why("OnSuccess=a.service\nOnSuccess=b.service\n"))

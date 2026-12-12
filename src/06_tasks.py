@@ -49,7 +49,7 @@ def parse_service(name):
     if not cmd or cmd[0] in "-@:+!|": return {"why": "ExecStart= starts with a special prefix (- @ + ! :)"}
     try: tokens = shlex.split(cmd)
     except ValueError: return {"why": "ExecStart= can't be split into words"}
-    deps = [x for v in un.get("Wants", []) + un.get("After", []) for x in v.split()]
+    deps = [v for v in un.get("Wants", []) + un.get("After", []) if set(v.split()) == {ONLINE}]   # only the form reveille wrote
     timeout = 0
     if "TimeoutStartSec" in sv:
         m = re.fullmatch(r"(\d+)min", sv["TimeoutStartSec"][-1])
@@ -59,21 +59,19 @@ def parse_service(name):
     for v in sv.get("Environment", []):
         try: env += [unesc(x) for x in shlex.split(v)]
         except ValueError: return {"why": "Environment= has an unclosed quote"}
-    retries, wait = 0, 5
+    retries, wait, retries_held = 0, 5, False        # held: Restart= lines the editor can't show stay as written
     mode = sv.get("Restart", ["no"])[-1]
-    if mode not in ("no", "on-failure"): return {"why": "Restart= is something other than on-failure"}
-    if mode == "on-failure":
+    if mode not in ("no", "on-failure"): retries_held = True
+    elif mode == "on-failure":
         burst = (un.get("StartLimitBurst") or [""])[-1]
-        if not re.fullmatch(r"\d+", burst) or not 2 <= int(burst) <= 11:
-            return {"why": "Restart=on-failure has no StartLimitBurst= between 2 and 11"}
-        retries = int(burst) - 1
-        m = re.fullmatch(r"([1-9]\d*)min", (sv.get("RestartSec") or [""])[-1])
-        if not m or int(m[1]) > 1440: return {"why": "RestartSec= isn't a whole number of minutes (1 to 1440)"}
-        wait = int(m[1])
-    cond, why = read_exec_line(sv, "ExecCondition")
-    if why: return {"why": why}
-    after, why = read_exec_line(sv, "ExecStopPost")
-    if why: return {"why": why}
+        sec = re.fullmatch(r"([1-9]\d*)min", (sv.get("RestartSec") or [""])[-1])
+        if not re.fullmatch(r"\d+", burst) or not 2 <= int(burst) <= 11 or not sec or int(sec[1]) > 1440:
+            retries_held = True
+        else: retries, wait = int(burst) - 1, int(sec[1])
+    cond, cond_held = read_exec_line(sv, "ExecCondition")
+    after, after_held = read_exec_line(sv, "ExecStopPost")
+    if cond_held: cond = "; ".join(xunesc(x) for x in sv["ExecCondition"])
+    if after_held: after = "; ".join(xunesc(x) for x in sv["ExecStopPost"])
     paths = un.get("ConditionPathExists", [])
     if len(paths) > 1: return {"why": "there are several ConditionPathExists= lines"}
     then = [x for v in un.get("OnSuccess", []) for x in v.split()]
@@ -81,11 +79,13 @@ def parse_service(name):
     fail = [x for v in un.get("OnFailure", []) for x in v.split()]
     if len(fail) > 1: return {"why": "OnFailure= lists more than one unit"}
     adv = {"cwd": unesc(sv.get("WorkingDirectory", [""])[-1]), "env": " ".join(shlex.quote(x) for x in env),
-           "timeout": timeout, "ac": "true" in un.get("ConditionACPower", []), "online": ONLINE in deps or WAIT_NET in sv.get("ExecStartPre", []),
+           "timeout": timeout, "ac": "true" in un.get("ConditionACPower", []), "online": bool(deps) or WAIT_NET in sv.get("ExecStartPre", []),
            "retries": retries, "retry_wait": wait,
            "low": sv.get("Nice") == ["19"] and sv.get("IOSchedulingClass") == ["idle"],
            "path": unesc(paths[0]) if paths else "", "condition": cond, "after": after, "then": then[0] if then else "",
            "fail": fail[0] if fail else ""}
+    adv.update({k: True for k, v in (("retries_held", retries_held), ("condition_held", cond_held),
+                                     ("after_held", after_held)) if v})
     s = {"adv": adv, "kind": "command", "command": cmd}
     if len(tokens) == 3 and os.path.basename(tokens[0]) == "gio" and tokens[1] == "launch":
         s.update(kind="app", app=os.path.basename(tokens[2]))

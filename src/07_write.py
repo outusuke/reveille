@@ -18,6 +18,18 @@ def exec_setting(old_service, adv, key, advkey):
     same = bool(cmd) and old == [cmd]
     return (f"{key}={exec_words(cmd)}" if cmd and not same else None), same or advkey not in adv
 
+def env_unchanged(old_service, adv):
+    """True when the Environment text in the editor says what the file already does, so those lines stay as
+    written (a %h in them is a specifier the editor would otherwise escape to %%h)."""
+    new = shlex.split(adv.get("env", ""))
+    old = []
+    for g in groups(old_service):
+        st = joined(g).strip()
+        if st.startswith("Environment="):
+            try: old += [unesc(x) for x in shlex.split(st.split("=", 1)[1].strip())]
+            except ValueError: return False
+    return bool(new) and new == old
+
 def unit_texts(t, old_service="", old_timer=""):
     """(service text or None, timer text). A task that triggers an existing service has no service of its own.
     The old file texts are merged, so lines the editor doesn't manage (ExecCondition=, comments, ...) survive.
@@ -34,14 +46,17 @@ def unit_texts(t, old_service="", old_timer=""):
         if adv.get("path"): unit.append(f"ConditionPathExists={esc(abs_path(adv['path'], 'The path condition'))}")
         if adv.get("then"): unit.append(f"OnSuccess={adv['then']}")
         if adv.get("fail"): unit.append(f"OnFailure={adv['fail']}")
-        retries = int(adv.get("retries") or 0)
+        held = bool(adv.get("retries_held"))
+        retries = 0 if held else int(adv.get("retries") or 0)
         wait = max(1, int(adv.get("retry_wait") or 5))
         if retries: unit += [f"StartLimitIntervalSec={retry_window(retries, wait, adv.get('timeout') or 0)}",
                              f"StartLimitBurst={retries + 1}"]
         low = bool(adv.get("low"))
         svc = [] if old_service else ["Type=oneshot"]
         if adv.get("cwd"): svc.append(f"WorkingDirectory={esc(abs_path(adv['cwd'], 'The working directory'))}")
-        for kv in shlex.split(adv.get("env", "")): svc.append(f"Environment={shlex.quote(esc(kv))}")   # no $ expansion here
+        keep_env = env_unchanged(old_service, adv)
+        if not keep_env:
+            for kv in shlex.split(adv.get("env", "")): svc.append(f"Environment={shlex.quote(esc(kv))}")   # no $ expansion here
         if adv.get("timeout"): svc.append(f"TimeoutStartSec={int(adv['timeout'])}min")
         if retries: svc += ["Restart=on-failure", f"RestartSec={wait}min"]
         if low: svc += ["Nice=19", "IOSchedulingClass=idle"]
@@ -53,6 +68,8 @@ def unit_texts(t, old_service="", old_timer=""):
         if not keep_exec: svc.append(f"ExecStart={build_exec(t)}")
         if after_line: svc.append(after_line)
         def keep_svc(k, v):                # a Nice= or IOSchedulingClass= that isn't the low-priority preset stays
+            if k in ("Restart", "RestartSec"): return held
+            if k == "Environment": return keep_env
             if k == "ExecCondition": return keep_cond
             if k == "ExecStopPost": return keep_after
             if k == "ExecStartPre": return v != WAIT_NET             # the user's own ExecStartPre= lines stay
@@ -60,6 +77,7 @@ def unit_texts(t, old_service="", old_timer=""):
         def keep_unit(k, v):               # keep dependencies and conditions that aren't ours
             if k == "ConditionACPower": return v != "true"
             if k in ("Wants", "After"): return set(v.split()) != {ONLINE}
+            if k in ("StartLimitIntervalSec", "StartLimitBurst"): return held
             return False
         service = merge_unit(old_service, {
             "Unit": (UNIT_KEYS | ({"Description"} if desc else set()), unit, keep_unit),

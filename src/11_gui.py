@@ -172,6 +172,12 @@ def gui():
                 self.retries.set_sensitive(False); self.retries.set_subtitle(f"Needs systemd 244 or newer (this is {sd})")
             if sd is not None and sd < 249:
                 self.then.set_sensitive(False); self.then.set_subtitle(f"Needs systemd 249 or newer (this is {sd})")
+            if adv.get("retries_held"):
+                for r in (self.retries, self.retry_wait): r.set_sensitive(False)
+                self.retries.set_subtitle("Set by hand in the service file and kept as it is")
+            for held, r in ((adv.get("condition_held"), self.cond), (adv.get("after_held"), self.after)):
+                if held:
+                    r.set_sensitive(False); r.set_tooltip_text("Set by hand in the service file and kept as it is")
             self.own_only = [self.cwd, self.env, self.timeout, self.ac, self.online, self.retries, self.retry_wait,
                              self.low, self.path, self.cond, self.after, self.then, self.notify_sw, self.fail]   # don't apply to an existing service
             for r in self.own_only + [self.delay, self.wake]: g.add(r)
@@ -283,10 +289,13 @@ def gui():
                          "online": self.online.get_active(), "delay": int(self.delay.get_value()),
                          "wake": self.wake.get_active(),
                          "retries": int(self.retries.get_value()), "retry_wait": int(self.retry_wait.get_value()),
+                         "retries_held": bool((self.m or {}).get("adv", {}).get("retries_held")),
                          "low": self.low.get_active(), "path": self.path.get_text().strip(),
                          "condition": self.cond.get_text().strip(), "after": self.after.get_text().strip(),
                          "then": self.then_opts[self.then.get_selected()],
                          "fail": NOTIFY_UNIT if self.notify_sw.get_active() else self.fail_opts[self.fail.get_selected()]}}
+            for key, flag in (("condition", "condition_held"), ("after", "after_held")):
+                if (self.m or {}).get("adv", {}).get(flag): del t["adv"][key]       # not ours to rewrite
             if k == 0:
                 if not self.app_ids: return self.win.toast("No applications found")
                 t["app"] = self.app_ids[self.app.get_selected()]
