@@ -43,6 +43,10 @@ class WakeSwitch(unittest.TestCase):
         base = {"name": "Alarm", "kind": "command", "command": "/bin/true", "trigger": {**rv.DEFAULT_TR},
                 "catchup": True, "enabled": True, "adv": {"wake": True}, "unit": "alarm"}
         self.assertIsNone(rv.apply_task(base))               # a real unit file, written before the app starts
+        with open(f"{rv.UNITS}/held.service", "w") as f:
+            f.write("[Service]\nExecStart=/bin/true\nRestart=always\n")
+        with open(f"{rv.UNITS}/held.timer", "w") as f:
+            f.write("[Timer]\nOnCalendar=daily\n\n[Install]\nWantedBy=timers.target\n")
         saved = []
         rv.apply_task = lambda t: saved.append(t)
         rv.linger_state = lambda: True                       # no banner
@@ -101,6 +105,17 @@ class WakeSwitch(unittest.TestCase):
             yield lambda: editor(win)
             dlg = editor(win)
             self.assertFalse(dlg.wake.get_sensitive()); self.assertIn("254", dlg.wake.get_subtitle())
+            yield lambda: closed(win)
+            yield lambda: not win.busy and not win.again
+            titles = lambda d: [w.get_title() for w in walk(d) if isinstance(w, Adw.PreferencesRow)]
+            win.edit(win.cur["alarm.timer"])                 # 5. the service file is offered only where something is held
+            yield lambda: editor(win)
+            self.assertNotIn("Open service file", titles(editor(win)))
+            yield lambda: closed(win)
+            yield lambda: not win.busy and not win.again
+            win.edit(win.cur["held.timer"])
+            yield lambda: editor(win)
+            self.assertIn("Open service file", titles(editor(win)))
 
         gen, waiting, ticks = script(), [None], [0]
 

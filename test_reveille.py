@@ -1257,6 +1257,15 @@ class Reliability(Base):
             write("x.service", f"[Unit]\nAfter={after}\n\n[Service]\nExecStart=/usr/bin/true\n"); write("x.timer", SIMPLE_TIMER)
             self.assertEqual(rv.load_task("x.timer")["adv"]["online"], online)
 
+    def test_service_file_is_offered_only_for_limited_or_held_tasks(self):
+        def load(extra):
+            write("x.service", SIMPLE_SERVICE + extra); write("x.timer", SIMPLE_TIMER); return rv.load_task("x.timer")
+        self.assertIsNone(rv.hand_file(load("")))
+        self.assertIsNone(rv.hand_file(None))
+        self.assertEqual(rv.hand_file(load("Restart=always\n")), f"{rv.UNITS}/x.service")
+        self.assertEqual(rv.hand_file(load("ExecCondition=/a\nExecCondition=/b\n")), f"{rv.UNITS}/x.service")
+        self.assertEqual(rv.hand_file(load("ExecStartPre=/a\nTimeoutStartSec=90s\n")), f"{rv.UNITS}/x.service")
+
     def test_then_run_round_trip_and_clearing(self):
         m, svc = self.roundtrip(then="upload.service")
         self.assertIn("OnSuccess=upload.service", svc); self.assertEqual(m["adv"]["then"], "upload.service")

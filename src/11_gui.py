@@ -39,6 +39,12 @@ def gui():
                     title="Drop-in overrides",
                     description=GLib.markup_escape_text(
                         "systemd also applies these files. The editor doesn't read or change them:\n" + "\n".join(drop))))
+            path = hand_file(m)
+            if path:
+                g = Adw.PreferencesGroup(); page.add(g)
+                r = Adw.ActionRow(title="Open service file", subtitle=GLib.markup_escape_text(path), activatable=True)
+                r.add_suffix(Gtk.Image.new_from_icon_name("document-edit-symbolic"))
+                r.connect("activated", lambda *_: self.open_file(path)); g.add(r)
             g = Adw.PreferencesGroup(title="General"); page.add(g)
             self.name = Adw.EntryRow(title="Name", text=t.get("name", "")); g.add(self.name)
             self.own_groups = [g]                          # hidden when only the schedule is editable
@@ -202,6 +208,14 @@ def gui():
             for w in (self.hour, self.minute, self.dom, self.every, self.retries):
                 w.connect("notify::value", self.refresh)
             self.refresh()
+
+        def open_file(self, path):
+            def done(launcher, res):
+                try: launcher.launch_finish(res)
+                except GLib.Error as e:
+                    if not e.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                        self.win.toast(f"Could not open the file: {e.message}")
+            Gtk.FileLauncher.new(Gio.File.new_for_path(path)).launch(self.win, None, done)
 
         def trigger(self):
             tp = TRIGGER_IDS[self.trig.get_selected()]

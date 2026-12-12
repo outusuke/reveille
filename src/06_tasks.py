@@ -163,6 +163,13 @@ def load_task(timer, status=None):
     m["full"] = True
     return m
 
+def hand_file(m):
+    """The service file to offer for editing by hand: the one of a task the editor limits or keeps lines of, or None."""
+    if not m: return None
+    held = any(m.get("adv", {}).get(k) for k in ("retries_held", "condition_held", "after_held"))
+    path = f"{UNITS}/{m['service']}"
+    return path if (not m["full"] or held) and os.path.isfile(path) else None
+
 def user_timers():
     try: files = sorted(os.listdir(UNITS))
     except OSError: return []
