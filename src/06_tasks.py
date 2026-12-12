@@ -154,7 +154,10 @@ def load_task(timer, status=None):
         sfiles, swhy = dropin_info(target, SERVICE_DROPIN_KEYS)
         m["dropins"] = files + sfiles
         s = parse_service(target)
-        if swhy or "why" in s: m["why"] = swhy or s["why"]; return m
+        if swhy or "why" in s:
+            m["why"] = swhy or s["why"]
+            m["exec"] = [xunesc(x) for x in (read_unit(unit_path(target)) or {}).get("Service", {}).get("ExecStart", [])]
+            return m
         m.update(kind=s["kind"], app=s.get("app", ""), command=s.get("command", ""),
                  adv={**s["adv"], "delay": sched[2], "wake": sched[3]})
     m["full"] = True

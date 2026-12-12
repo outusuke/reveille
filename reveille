@@ -639,7 +639,10 @@ def load_task(timer, status=None):
         sfiles, swhy = dropin_info(target, SERVICE_DROPIN_KEYS)
         m["dropins"] = files + sfiles
         s = parse_service(target)
-        if swhy or "why" in s: m["why"] = swhy or s["why"]; return m
+        if swhy or "why" in s:
+            m["why"] = swhy or s["why"]
+            m["exec"] = [xunesc(x) for x in (read_unit(unit_path(target)) or {}).get("Service", {}).get("ExecStart", [])]
+            return m
         m.update(kind=s["kind"], app=s.get("app", ""), command=s.get("command", ""),
                  adv={**s["adv"], "delay": sched[2], "wake": sched[3]})
     m["full"] = True
@@ -1324,6 +1327,9 @@ def gui():
             why = (m or {}).get("why", "")
             note = Adw.PreferencesGroup(title="Only the schedule can be edited",
                                         description=GLib.markup_escape_text(f"Because {why}.") if why else "")
+            for line in (m or {}).get("exec") or []:
+                r = Adw.ActionRow(title="Runs", subtitle=GLib.markup_escape_text(line), subtitle_selectable=True)
+                r.add_css_class("property"); note.add(r)
             note.set_visible(not self.full and bool(why)); page.add(note)
             drop = (m or {}).get("dropins") or []
             if drop and self.full:                         # not restricted, but worth knowing about

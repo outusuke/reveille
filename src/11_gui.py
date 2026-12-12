@@ -29,6 +29,9 @@ def gui():
             why = (m or {}).get("why", "")
             note = Adw.PreferencesGroup(title="Only the schedule can be edited",
                                         description=GLib.markup_escape_text(f"Because {why}.") if why else "")
+            for line in (m or {}).get("exec") or []:
+                r = Adw.ActionRow(title="Runs", subtitle=GLib.markup_escape_text(line), subtitle_selectable=True)
+                r.add_css_class("property"); note.add(r)
             note.set_visible(not self.full and bool(why)); page.add(note)
             drop = (m or {}).get("dropins") or []
             if drop and self.full:                         # not restricted, but worth knowing about

@@ -1189,6 +1189,10 @@ class Reliability(Base):
             write("x.service", SIMPLE_SERVICE + extra); write("x.timer", SIMPLE_TIMER)
             m = rv.load_task("x.timer"); self.assertFalse(m["full"]); self.assertIn(word, m["why"])
 
+    def test_limited_task_keeps_its_exec_start_for_display(self):
+        write("x.service", SIMPLE_SERVICE + "ExecCondition=/usr/bin/true\nExecCondition=/usr/bin/false\n"); write("x.timer", SIMPLE_TIMER)
+        m = rv.load_task("x.timer"); self.assertFalse(m["full"]); self.assertEqual(len(m["exec"]), 1)
+
     def test_exec_condition_in_a_drop_in_limits_the_task(self):
         write("x.service", SIMPLE_SERVICE); write("x.timer", SIMPLE_TIMER)
         os.makedirs(f"{rv.UNITS}/x.service.d", exist_ok=True)
